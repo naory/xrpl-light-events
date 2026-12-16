@@ -1,0 +1,19 @@
+[Unit]
+Description=xrpl-light-events (account events from the local light node)
+Requires=challenger-light.service
+After=challenger-light.service
+
+[Service]
+User=xrpl
+WorkingDirectory=/var/lib/xrpl-light-events
+StateDirectory=xrpl-light-events
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/xrpl-light-events run --config /etc/xrpl-light-events.toml
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
