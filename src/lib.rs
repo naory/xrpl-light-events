@@ -3,6 +3,8 @@
 pub mod amount;
 pub mod apply;
 pub mod backfill;
+pub mod cli;
+pub mod config;
 pub mod decode;
 pub mod deliver;
 pub mod event;
@@ -12,6 +14,7 @@ pub mod http;
 pub mod ledger;
 pub mod node;
 pub mod rules;
+pub mod run;
 pub mod scan;
 pub mod source;
 pub mod stop;

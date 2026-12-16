@@ -377,6 +377,18 @@ fn stream_without_last_event_id_is_live_only() {
 }
 
 #[test]
+fn stream_starts_with_the_current_cursor() {
+    // So that a client that loses the connection before the first event can still resume.
+    let api = Api::ready();
+    let id = api.watch(9);
+    api.apply();
+    let newest = api.store.page(&id, 0, 500).unwrap().pop().unwrap().cursor;
+    let mut line = String::new();
+    api.stream(&id, None).0.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), format!("id: {newest}"));
+}
+
+#[test]
 fn health_is_503_when_blind() {
     let api = Api::ready();
     api.watch(1);

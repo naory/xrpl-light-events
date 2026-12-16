@@ -19,7 +19,7 @@ use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::stream::{self, Stream};
+use futures_util::stream::{self, Stream, StreamExt};
 use log::error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -268,6 +268,9 @@ async fn stream_events(
         newest,
         ready: VecDeque::new(),
     };
+    // Tells a new client where it starts, without an event, so that it can resume even if the
+    // connection is lost before the first one.
+    let start = sse::Event::default().id(after.to_string());
     let events = stream::unfold(feed, |mut feed| async {
         let d = feed.next().await?;
         let event = sse::Event::default()
@@ -275,6 +278,7 @@ async fn stream_events(
             .data(d.event.to_string());
         Some((Ok(event), feed))
     });
+    let events = stream::once(std::future::ready(Ok(start))).chain(events);
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)))
 }
 

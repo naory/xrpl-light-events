@@ -30,6 +30,7 @@ pub struct Reply {
     pub status: u16,
     pub headers: String,
     pub delay: Duration,
+    pub body: String,
 }
 
 impl From<u16> for Reply {
@@ -38,6 +39,7 @@ impl From<u16> for Reply {
             status,
             headers: String::new(),
             delay: Duration::ZERO,
+            body: String::new(),
         }
     }
 }
@@ -45,6 +47,11 @@ impl From<u16> for Reply {
 impl Server {
     /// Answers request `n` (from 0) with `reply(n)`.
     pub fn start<R: Into<Reply>>(reply: impl Fn(usize) -> R + Send + 'static) -> Server {
+        Server::answering(move |n, _| reply(n).into())
+    }
+
+    /// Answers with `reply(n, request)`.
+    pub fn answering(reply: impl Fn(usize, &Request) -> Reply + Send + 'static) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests: Arc<Mutex<Vec<Request>>> = Arc::default();
@@ -73,20 +80,24 @@ impl Server {
                     .map_or(0, |(_, v)| v.parse().unwrap());
                 let mut body = vec![0; length];
                 conn.read_exact(&mut body).unwrap();
+                let request = Request {
+                    path,
+                    headers,
+                    body: String::from_utf8(body).unwrap(),
+                };
                 let n = {
                     let mut seen = seen.lock().unwrap();
-                    seen.push(Request {
-                        path,
-                        headers,
-                        body: String::from_utf8(body).unwrap(),
-                    });
+                    seen.push(request.clone());
                     seen.len() - 1
                 };
-                let reply: Reply = reply(n).into();
+                let reply = reply(n, &request);
                 std::thread::sleep(reply.delay);
                 let head = format!(
-                    "HTTP/1.1 {} X\r\nConnection: close\r\nContent-Length: 0\r\n{}\r\n",
-                    reply.status, reply.headers
+                    "HTTP/1.1 {} X\r\nConnection: close\r\nContent-Length: {}\r\n{}\r\n{}",
+                    reply.status,
+                    reply.body.len(),
+                    reply.headers,
+                    reply.body
                 );
                 let _ = conn.get_mut().write_all(head.as_bytes());
             }

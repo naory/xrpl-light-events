@@ -1,0 +1,7 @@
+rpc = "http://127.0.0.1:5005"          # challenger-light --rpc
+listen = "127.0.0.1:5050"
+data_dir = "data"                      # events.sqlite and api-token; relative to this file
+stall_secs = 60
+# Fills ledgers missed while the light node was off, starting at once. Every ledger is verified, and whole ledgers
+# are requested, so the server cannot tell which accounts you watch. Remove to turn it off.
+backfill_source = "https://s2.ripple.com:51234"
