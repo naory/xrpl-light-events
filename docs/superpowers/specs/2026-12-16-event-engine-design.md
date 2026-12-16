@@ -1,6 +1,6 @@
 # xrpl-light-events: design
 
-Status: **approved 2026-12-16.** Nothing is built yet. Revised 2026-12-16: store matched
+Status: **approved 2026-12-16.** Revised 2026-12-16: store matched
 events only, and backfill immediately.
 
 ## Why
