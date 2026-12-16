@@ -1538,6 +1538,7 @@ dependencies = [
  "ctrlc",
  "getrandom 0.3.4",
  "hex",
+ "log",
  "rusqlite",
  "serde",
  "serde_json",

@@ -17,6 +17,7 @@ use tokio::sync::watch;
 use xrpl_crypto::AccountId;
 
 use crate::event::{Details, Event, Kind};
+use crate::extract::RIPPLE_EPOCH_OFFSET;
 use crate::ledger::{LedgerRecord, TxRecord};
 use crate::rules::{Rule, Spec};
 use crate::stop::Stop;
@@ -401,6 +402,36 @@ impl Store {
         insert_system(&tx, &rules, kind, id, None)?;
         tx.commit()?;
         self.publish_cursor(&inner.db)
+    }
+
+    /// When the engine last had nothing to worry about: the newest covered ledger closed, or the
+    /// first live subscription was made. Unix seconds, 0 if neither happened.
+    pub(crate) fn last_progress(&self) -> Result<u64> {
+        let db = &self.lock().db;
+        let closed =
+            newest_covered(db)?.map_or(0, |n| u64::from(n.close_time) + RIPPLE_EPOCH_OFFSET);
+        let created: Option<i64> = db.query_row(
+            "SELECT min(created_at) FROM subscriptions WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(closed.max(created.map_or(0, |t| t.max(0) as u64)))
+    }
+
+    /// Whether the last `system.stalled` still waits for its `system.recovered`.
+    pub(crate) fn is_stalled(&self) -> Result<bool> {
+        let last: Option<String> = self
+            .lock()
+            .db
+            .query_row(
+                "SELECT event_id FROM events
+                 WHERE event_id GLOB 'system:stalled:*' OR event_id GLOB 'system:recovered:*'
+                 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(last.is_some_and(|id| id.starts_with("system:stalled:")))
     }
 
     fn publish_cursor(&self, db: &Connection) -> Result<()> {
