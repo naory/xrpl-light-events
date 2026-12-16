@@ -22,6 +22,7 @@ ureq = { version = "2.10", default-features = false, features = ["json", "tls"] 
 # The codec the light node itself uses, at one commit of upstream main.
 xrpl-codec = { git = "https://github.com/LJ-XRPL/challenger", rev = "9db6db8ab586ec62f6b39a1f6d4860c9d9c774c2" }
 xrpl-crypto = { git = "https://github.com/LJ-XRPL/challenger", rev = "9db6db8ab586ec62f6b39a1f6d4860c9d9c774c2" }
+xrpl-shamap = { git = "https://github.com/LJ-XRPL/challenger", rev = "9db6db8ab586ec62f6b39a1f6d4860c9d9c774c2" }
 
 [dev-dependencies]
 tempfile = "3"
