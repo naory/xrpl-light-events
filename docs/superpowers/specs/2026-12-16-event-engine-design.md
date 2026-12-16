@@ -1,6 +1,6 @@
 # xrpl-light-events: design
 
-Status: **draft, waiting for approval.** Nothing is built yet. Revised 2026-12-16: store matched
+Status: **approved 2026-12-16.** Nothing is built yet. Revised 2026-12-16: store matched
 events only, and backfill immediately.
 
 ## Why
@@ -115,11 +115,13 @@ transaction, kind and account. It is stable across reprocessing.
 | `payment.sent` | The other side of the same | `amount`, `to`, `destination_tag`, `source_tag` |
 | `balance.changed` | XRP, token or MPT balance changed, for any reason | `asset`, `previous`, `final`, `change`, `fee_drops`, `fee_only` |
 | `trustline.changed` | A trust line was created, deleted, or had a limit or flag changed | `action`, `currency`, `counterparty` |
-| `security.changed` | `tes` transaction by the account that changes who controls it | `change` |
+| `security.changed` | `tes` transaction by the account that changes who controls it | `change`, and what was set |
 
 `security.changed` values: `regular_key_set`, `regular_key_removed`, `signer_list_set`,
 `signer_list_removed`, `master_key_disabled`, `master_key_enabled`, `delegate_set`,
-`deposit_preauth_changed`, `account_deleted`.
+`deposit_preauth_changed`, `account_deleted`. `regular_key_set` adds `regular_key`; `signer_list_set` adds
+`quorum` and `signers` (`account`, `weight`); `delegate_set` adds `delegate` and `permissions`, the
+ledger's numeric codes, where an empty list means the delegation was removed.
 
 System kinds have no transaction or account and must be subscribed to by name:
 `system.stalled` (no ledger covered for 60 s), `system.recovered`, `system.gap` (with `first` and

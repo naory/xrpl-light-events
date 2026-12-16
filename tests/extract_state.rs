@@ -288,3 +288,54 @@ fn security_changes_without_a_real_example() {
     assert!(change("AccountSet", ok, json!({"SetFlag":8})).is_empty());
     assert!(change("SetRegularKey", "tecNO_ALTERNATIVE_KEY", json!({})).is_empty());
 }
+
+#[test]
+fn security_changes_say_what_was_set() {
+    let d = one(
+        "set_regular_key_first",
+        "security.changed",
+        "raJaFDR3gxNPfhZHsGqHieZ63pVJ4hZsMC",
+    );
+    let (_, tx) = common::golden("set_regular_key_first");
+    assert!(tx.tx_json["RegularKey"].is_string());
+    assert_eq!(d["regular_key"], tx.tx_json["RegularKey"]);
+
+    let d = one(
+        "signer_list_set",
+        "security.changed",
+        "rpeB9FTrvNsZqrzEepcn1Axty5k1HYdDGE",
+    );
+    assert_eq!(
+        d,
+        json!({"change":"signer_list_set","quorum":1,"signers":[
+            {"account":"rDj6uovQRg2EDnnYTeT7N1FToVRWFqEkig","weight":1},
+            {"account":"r4dJhyfHmDFH5nbBR6P1LfdjSEczpDxb2d","weight":1},
+            {"account":"rJM4BF5hdc8rdfyg6XoGPXdxVi9ZoHxnTT","weight":1}]})
+    );
+
+    // From 109006137, 9587FA25….
+    let events = synthetic(
+        "DelegateSet",
+        "tesSUCCESS",
+        json!({"Account":"rpZp7PYjvnp5NTJNh2tLh1KRQ9g35PVCJc",
+            "Authorize":"r9abb3AkA1YL7uKfpVZxgUYuQwEdibgBtC",
+            "Permissions":[{"Permission":{"PermissionValue":8}},{"Permission":{"PermissionValue":9}}]}),
+        json!([]),
+    );
+    let e = events
+        .iter()
+        .find(|e| e.kind == Kind::SecurityChanged)
+        .unwrap();
+    assert_eq!(
+        e.to_json()["details"],
+        json!({"change":"delegate_set","delegate":"r9abb3AkA1YL7uKfpVZxgUYuQwEdibgBtC",
+            "permissions":[8,9]})
+    );
+    // Nothing to add, so nothing but the change.
+    let d = one(
+        "disable_master",
+        "security.changed",
+        "raJaFDR3gxNPfhZHsGqHieZ63pVJ4hZsMC",
+    );
+    assert_eq!(d, json!({"change":"master_key_disabled"}));
+}

@@ -2,7 +2,7 @@
 
 use bigdecimal::BigDecimal;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::amount::{plain, Amount};
 
@@ -116,6 +116,8 @@ pub enum Details {
     },
     Security {
         change: &'static str,
+        /// What was set, such as the new regular key. Empty if there is nothing to add.
+        extra: Map<String, Value>,
     },
     System {
         first: Option<u32>,
@@ -169,7 +171,13 @@ impl Details {
                 "currency": currency,
                 "counterparty": counterparty,
             }),
-            Details::Security { change } => json!({ "change": change }),
+            Details::Security { change, extra } => {
+                let mut v = json!({ "change": change });
+                for (key, value) in extra {
+                    v[key] = value.clone();
+                }
+                v
+            }
             Details::System {
                 first: Some(first),
                 last: Some(last),

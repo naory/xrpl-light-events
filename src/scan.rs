@@ -100,7 +100,7 @@ fn scan(mut log: impl BufRead, rule: Option<&Rule>, out: &mut impl Write) -> Res
                     Some(_) => {}
                     None => {
                         *totals.kinds.entry(event.kind).or_default() += 1;
-                        if let Details::Security { change } = event.details {
+                        if let Details::Security { change, .. } = event.details {
                             *totals.security.entry(change).or_default() += 1;
                         }
                     }
