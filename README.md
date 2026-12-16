@@ -111,6 +111,21 @@ time you were away. Public servers cut off clients that ask for more than they a
 - **Disk:** about 1 KB per event. Events are kept until you delete the database.
 - **CPU:** about 40,000 transactions a second on an Apple laptop; the network makes about 24.
 
+## Tested on mainnet
+
+On 2026-12-16, ledgers 109028000 to 109029335, next to a running `xrpl-ingest`, watching three of the
+busiest accounts:
+
+- All 74,743 events were the same as those `scan` finds in the separate `xrpl-ingest` log for the same
+  ledgers. None were missing, extra, repeated or different.
+- The engine was stopped for 20 minutes. After the restart, new ledgers arrived within 5 seconds, and
+  the 312 missed ones were filled in 5 minutes 20 seconds: 203 from the light node and 109 from the
+  public server, which never asked to slow down.
+- The database grew by about 1 KB per event.
+
+Not tested live: filling a gap with the light node itself stopped, so that everything has to come from
+the public server.
+
 ## HTTP API
 
 On `127.0.0.1:5050`. Everything but `/healthz` needs `Authorization: Bearer <token>`, with the token
