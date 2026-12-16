@@ -109,6 +109,19 @@ pub struct Delivery {
     pub event: Value,
 }
 
+/// The next webhook to send for one subscription.
+#[derive(Debug, Clone)]
+pub struct Due {
+    pub cursor: i64,
+    pub subscription_id: String,
+    pub url: String,
+    pub secret: String,
+    /// A [`Delivery`] as JSON.
+    pub body: String,
+    /// Failed attempts since the last one that got through.
+    pub fail_count: u32,
+}
+
 /// The live subscriptions at one moment.
 pub(crate) struct Rules {
     pub subs: Vec<Sub>,
@@ -568,6 +581,98 @@ impl Store {
         })
         .collect()
     }
+
+    // ---- webhooks ----
+
+    /// The oldest pending delivery of every live subscription that is not backing off.
+    pub fn due(&self, now: u64, limit: u32) -> Result<Vec<Due>> {
+        let inner = self.lock();
+        let mut query = inner.db.prepare_cached(
+            "SELECT min(d.cursor), s.id, s.spec, s.secret, s.fail_count, e.body
+             FROM subscriptions s
+             JOIN deliveries d ON d.subscription_id = s.id AND d.state = 'pending'
+             JOIN events e ON e.id = d.event_row
+             WHERE s.deleted_at IS NULL AND s.next_attempt_at <= ?1
+             GROUP BY s.id ORDER BY 1 LIMIT ?2",
+        )?;
+        let rows = query.query_map(params![now as i64, limit], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (cursor, id, spec, secret, fail_count, event) = row?;
+            let spec: Spec = serde_json::from_str(&spec)?;
+            let delivery = Delivery {
+                cursor,
+                subscription_id: id.clone(),
+                event: serde_json::from_str(&event)?,
+            };
+            Ok(Due {
+                cursor,
+                subscription_id: id,
+                url: spec.webhook_url.context("pending delivery without a URL")?,
+                secret,
+                body: serde_json::to_string(&delivery)?,
+                fail_count,
+            })
+        })
+        .collect()
+    }
+
+    pub fn mark_delivered(&self, cursor: i64) -> Result<()> {
+        self.finish(cursor, "delivered", None)
+    }
+
+    /// Sets a delivery aside that the endpoint refused, so that the next ones can go out.
+    pub fn mark_dead(&self, cursor: i64, error: &str) -> Result<()> {
+        self.finish(cursor, "dead", Some(error))
+    }
+
+    /// The endpoint answered, so there is nothing to back off from.
+    fn finish(&self, cursor: i64, state: &str, error: Option<&str>) -> Result<()> {
+        let mut inner = self.lock();
+        let tx = inner.db.transaction()?;
+        tx.execute(
+            "UPDATE deliveries SET state = ?2, last_error = ?3 WHERE cursor = ?1",
+            params![cursor, state, error],
+        )?;
+        tx.execute(
+            "UPDATE subscriptions SET fail_count = 0, next_attempt_at = 0, last_error = ?2
+             WHERE id = (SELECT subscription_id FROM deliveries WHERE cursor = ?1)",
+            params![cursor, error],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    /// Sends nothing to this subscription before `until`, Unix seconds.
+    pub fn back_off(&self, id: &str, until: u64, error: &str) -> Result<()> {
+        self.lock().db.execute(
+            "UPDATE subscriptions SET fail_count = fail_count + 1, next_attempt_at = ?2,
+               last_error = ?3 WHERE id = ?1",
+            params![id, until as i64, error],
+        )?;
+        Ok(())
+    }
+
+    /// Queues a dead delivery again, or all of them. Returns how many.
+    pub fn redeliver(&self, id: &str, cursor: Option<i64>) -> Result<u64> {
+        let inner = self.lock();
+        ensure_live(&inner.db, id)?;
+        let n = inner.db.execute(
+            "UPDATE deliveries SET state = 'pending', last_error = NULL
+             WHERE subscription_id = ?1 AND state = 'dead' AND (?2 IS NULL OR cursor = ?2)",
+            params![id, cursor],
+        )?;
+        Ok(n as u64)
+    }
+
+    // ---- coverage ----
 
     /// What was seen between two ledgers. By default, from the subscription's start to the newest
     /// covered ledger.

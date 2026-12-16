@@ -4,6 +4,7 @@ pub mod amount;
 pub mod apply;
 pub mod backfill;
 pub mod decode;
+pub mod deliver;
 pub mod event;
 pub mod extract;
 pub mod follow;
