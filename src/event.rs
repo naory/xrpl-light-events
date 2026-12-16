@@ -1,9 +1,10 @@
 //! Events and their JSON form.
 
+use bigdecimal::BigDecimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::amount::Amount;
+use crate::amount::{plain, Amount};
 
 /// What happened. Serialized by its dotted name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -58,6 +59,32 @@ impl Kind {
     }
 }
 
+/// What a balance is denominated in, as the account holding it sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BalanceAsset {
+    Xrp,
+    Token {
+        currency: String,
+        counterparty: String,
+    },
+    Mpt {
+        id: String,
+    },
+}
+
+impl BalanceAsset {
+    fn to_json(&self) -> Value {
+        match self {
+            BalanceAsset::Xrp => json!("XRP"),
+            BalanceAsset::Token {
+                currency,
+                counterparty,
+            } => json!({ "currency": currency, "counterparty": counterparty }),
+            BalanceAsset::Mpt { id } => json!({ "mpt_issuance_id": id }),
+        }
+    }
+}
+
 /// The part of an event that depends on its kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Details {
@@ -69,6 +96,26 @@ pub enum Details {
         counterparty: String,
         destination_tag: Option<u32>,
         source_tag: Option<u32>,
+    },
+    Balance {
+        asset: BalanceAsset,
+        /// `None` if the metadata does not say; then `change` is `None` too.
+        previous: Option<BigDecimal>,
+        current: BigDecimal,
+        change: Option<BigDecimal>,
+        /// Set if this account paid the transaction fee.
+        fee_drops: Option<u64>,
+        /// The fee is the whole change.
+        fee_only: bool,
+    },
+    TrustLine {
+        /// `created`, `deleted` or `modified`.
+        action: &'static str,
+        currency: String,
+        counterparty: String,
+    },
+    Security {
+        change: &'static str,
     },
     System {
         first: Option<u32>,
@@ -98,6 +145,31 @@ impl Details {
                     "source_tag": source_tag,
                 })
             }
+            Details::Balance {
+                asset,
+                previous,
+                current,
+                change,
+                fee_drops,
+                fee_only,
+            } => json!({
+                "asset": asset.to_json(),
+                "previous": previous.as_ref().map(plain),
+                "final": plain(current),
+                "change": change.as_ref().map(plain),
+                "fee_drops": fee_drops.map(|f| f.to_string()),
+                "fee_only": fee_only,
+            }),
+            Details::TrustLine {
+                action,
+                currency,
+                counterparty,
+            } => json!({
+                "action": action,
+                "currency": currency,
+                "counterparty": counterparty,
+            }),
+            Details::Security { change } => json!({ "change": change }),
             Details::System {
                 first: Some(first),
                 last: Some(last),

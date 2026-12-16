@@ -1,7 +1,10 @@
 //! Turns one decoded transaction into events for every account it touches.
 
 mod accounts;
+mod balance;
 mod payment;
+mod security;
+mod trustline;
 
 use std::collections::HashMap;
 
@@ -18,6 +21,9 @@ pub const RIPPLE_EPOCH_OFFSET: u64 = 946_684_800;
 pub fn extract(tx: &DecodedTx) -> Vec<Draft> {
     let mut out = accounts::extract(tx);
     out.extend(payment::extract(tx));
+    out.extend(balance::extract(tx));
+    out.extend(trustline::extract(tx));
+    out.extend(security::extract(tx));
     out
 }
 
@@ -71,6 +77,11 @@ impl<'a> Node<'a> {
         self.body
             .get("FinalFields")
             .or_else(|| self.body.get("NewFields"))
+    }
+
+    /// The old values of the fields that changed, except fields that did not exist before.
+    pub fn previous(&self) -> Option<&'a Value> {
+        self.body.get("PreviousFields")
     }
 }
 
