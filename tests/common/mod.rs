@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 use xrpl_light_events::decode::{decode, DecodedTx};
+use xrpl_light_events::event::Event;
+use xrpl_light_events::extract::to_events;
 use xrpl_light_events::ledger::{LedgerRecord, Record, TxRecord};
 
 const GOLDEN: &str = include_str!("../fixtures/golden-txs.jsonl");
@@ -50,4 +52,39 @@ pub fn full_ledgers() -> Vec<LedgerRecord> {
             Record::Gap(g) => panic!("unexpected gap {}", g.seq),
         })
         .collect()
+}
+
+/// Events of one golden transaction.
+pub fn golden_events(name: &str) -> Vec<Event> {
+    let (ledger, decoded) = golden(name);
+    to_events(&ledger, &ledger.txs[0], &decoded, false)
+}
+
+/// Events of every transaction in a ledger.
+pub fn all_events(ledger: &LedgerRecord) -> Vec<Event> {
+    ledger
+        .txs
+        .iter()
+        .flat_map(|t| to_events(ledger, t, &decode(t).unwrap(), false))
+        .collect()
+}
+
+/// `details` of the only `kind` event for `account`.
+pub fn one(name: &str, kind: &str, account: &str) -> Value {
+    let hits: Vec<Value> = golden_events(name)
+        .iter()
+        .map(Event::to_json)
+        .filter(|e| e["kind"] == kind && e["account"] == account)
+        .collect();
+    assert_eq!(hits.len(), 1, "{name} {kind} {account}: {hits:?}");
+    hits[0]["details"].clone()
+}
+
+pub fn none(name: &str, kind: &str) {
+    let hits: Vec<Value> = golden_events(name)
+        .iter()
+        .map(Event::to_json)
+        .filter(|e| e["kind"] == kind)
+        .collect();
+    assert!(hits.is_empty(), "{name} {kind}: {hits:?}");
 }
