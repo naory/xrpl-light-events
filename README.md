@@ -157,6 +157,6 @@ One database belongs to one network. To switch between testnet and mainnet, use 
 
 - [Webhooks](docs/webhooks.md)
 - [Running it as a service](deploy/README.md)
-- [Design](docs/superpowers/specs/2026-12-16-event-engine-design.md)
+- [Design](docs/design/2026-12-16-event-engine-design.md)
 
 To look at events without a node, run `xrpl-light-events scan` over an `xrpl-ingest` log file.

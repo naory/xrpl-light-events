@@ -1,6 +1,5 @@
 # XRPL Light Event Engine Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** One `xrpl-light-events` binary that follows a `challenger-light` node, matches every proven transaction against account subscriptions, and delivers events by webhook and stream, with honest coverage.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Rust 1.89, rusqlite (bundled), ureq 2, axum 0.8 + tokio, bigdecimal, hmac + sha2, clap 4, toml, and `xrpl-codec` / `xrpl-crypto` / `xrpl-shamap` from challenger.
 
-**Spec:** `docs/superpowers/specs/2026-12-16-event-engine-design.md`
+**Spec:** `docs/design/2026-12-16-event-engine-design.md`
 
 ## Global Constraints
 
