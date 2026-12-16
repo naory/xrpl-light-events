@@ -132,6 +132,10 @@ System kinds have no transaction or account and must be subscribed to by name:
 strings, never floats and never exponent notation. `balance.changed` for a token names the
 `counterparty` instead of an issuer and is signed from the watched account's point of view.
 
+**Issuer.** A payer can name the recipient as issuer, meaning any issuer the recipient trusts. The event
+names the real one, from the recipient's trust lines. If there were several, it keeps the recipient, and
+asset filters go by currency alone.
+
 **Known limit.** When an MPT balance goes from zero to something, the metadata has no previous
 value. The event is still sent, with `previous` and `change` set to null.
 
@@ -173,10 +177,9 @@ account cannot match and are ignored.
 - **Light node first.** The node keeps about 256 ledgers (about 15 minutes), so short holes are
   filled from it without any public server. It cannot serve ledgers it did not watch; those come
   from `backfill_source`.
-- **In parallel.** Up to 4 ledgers are requested from the source at a time, backing off when it
-  says to slow down. `xrpl-ingest` measured about 1 s per ledger one at a time, so roughly 4 a
-  second is the target: about 4 minutes for an hour offline, half an hour for a night. This is an
-  estimate until the live test.
+- **At a fixed rate.** At most `backfill_rate` requests a second go to the source, 1 by default, so as
+  not to run into a public server's limit. Up to 4 can be open at a time. If it still says to slow
+  down, all of them wait. At 1 a second, an hour offline takes about 15 minutes.
 - Without `backfill_source` the engine warns at start, and holes the node cannot fill stay open.
   The sample config sets `https://s2.ripple.com:51234`.
 - The source is not trusted. Each ledger must hash into the `parent_hash` chain below a ledger
@@ -185,6 +188,9 @@ account cannot match and are ignored.
   events are released every 20 ledgers.
 - Backfilled events are marked `late` and arrive after newer ones. Consumers order by
   `ledger_index` and `tx_index`, not by arrival.
+
+- A database belongs to the network it first saw, taken from the node's `server_info`. The engine
+  refuses a node on any other one.
 
 ## Delivery
 
@@ -196,7 +202,7 @@ account cannot match and are ignored.
 - 2xx is delivered. Connection errors, 408, 429 and 5xx back off that subscription from 5 s,
   doubling to 1 h, for as long as it takes, in order. Any other status marks that one delivery
   `dead` and moves on. Dead deliveries can be requeued.
-- One slow endpoint delays the others by at most one timeout.
+- Each subscription has its own event in flight, so a slow endpoint delays nobody else.
 - **Stream:** server-sent events, resumable with `Last-Event-ID`.
 
 ## API and security

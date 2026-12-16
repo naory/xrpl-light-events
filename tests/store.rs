@@ -226,7 +226,8 @@ fn downward_fill_extends_the_range_above() {
         [Hole {
             first: 11,
             last: 17,
-            anchor_hash: empty(18).hash
+            anchor_hash: empty(18).hash,
+            below_hash: Some(empty(10).hash),
         }]
     );
 }
@@ -535,4 +536,51 @@ fn refuses_a_newer_database() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("newer"), "{err}");
+}
+
+#[test]
+fn the_network_is_fixed_at_first_contact() {
+    let db = Db::new();
+    db.store.check_network("testnet").unwrap();
+    db.store.check_network("testnet").unwrap();
+    let again = Store::open(&db.dir.path().join("events.sqlite")).unwrap();
+    let err = again.check_network("mainnet").unwrap_err().to_string();
+    assert!(err.contains("testnet") && err.contains("mainnet"), "{err}");
+}
+
+#[test]
+fn the_database_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = Db::new();
+    db.watch(10, PAYEE);
+    for file in std::fs::read_dir(db.dir.path()).unwrap() {
+        let file = file.unwrap();
+        let mode = file.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{:?}", file.file_name());
+    }
+}
+
+#[test]
+fn finding_the_next_webhook_stays_fast_with_a_backlog() {
+    let db = Db::new();
+    let hook =
+        json!({"accounts":[PAYEE],"kinds":["account.tx"],"webhook_url":"http://127.0.0.1:1/"});
+    let id = db.subscribe(10, hook).id;
+    let sql = db.sql();
+    sql.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+         INSERT INTO events (event_id, ledger_seq, body) SELECT i, i, '{}' FROM n",
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO deliveries (subscription_id, event_row, state)
+         SELECT ?1, id, 'pending' FROM events ORDER BY id",
+        [&id],
+    )
+    .unwrap();
+    db.store.due(1, 16).unwrap();
+    let t = std::time::Instant::now();
+    assert_eq!(db.store.due(1, 16).unwrap()[0].cursor, 1);
+    // Reading the whole backlog takes over 100 ms.
+    assert!(t.elapsed() < Duration::from_millis(20), "{:?}", t.elapsed());
 }

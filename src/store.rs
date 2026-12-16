@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -62,6 +64,8 @@ pub struct Hole {
     pub last: u32,
     /// Hash of ledger `last + 1`, which the hole's ledgers must chain up to.
     pub anchor_hash: String,
+    /// Hash of ledger `first - 1`, if it is covered. The hole's first ledger must follow it.
+    pub below_hash: Option<String>,
 }
 
 /// What a subscriber gets back once, when subscribing.
@@ -305,6 +309,13 @@ struct Inner {
 impl Store {
     /// Opens the database, creating it if needed.
     pub fn open(path: &Path) -> Result<Store> {
+        // Private from the start; SQLite gives its other files the same mode.
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("creating {}", path.display()))?;
         let mut db =
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -340,6 +351,29 @@ impl Store {
     }
 
     // ---- ledgers ----
+
+    /// Remembers the network at first contact, and from then on refuses any other: ledger numbers
+    /// mean nothing across networks.
+    pub fn check_network(&self, name: &str) -> Result<()> {
+        let inner = self.lock();
+        let known: Option<String> = inner
+            .db
+            .query_row("SELECT name FROM network", [], |r| r.get(0))
+            .optional()?;
+        match known {
+            Some(known) => ensure!(
+                known == name,
+                "wrong network: the light node is on {name}, but this database is for {known}; \
+                 use another data_dir"
+            ),
+            None => {
+                inner
+                    .db
+                    .execute("INSERT INTO network VALUES (?1)", [name])?;
+            }
+        }
+        Ok(())
+    }
 
     /// The newest validated ledger the light node reported. Not kept across restarts.
     pub fn set_tip(&self, seq: u32) {
@@ -628,12 +662,16 @@ impl Store {
     pub fn due(&self, now: u64, limit: u32) -> Result<Vec<Due>> {
         let inner = self.lock();
         let mut query = inner.db.prepare_cached(
-            "SELECT min(d.cursor), s.id, s.spec, s.secret, s.fail_count, e.body
+            // Finds one row per subscription by index, however long the backlog. CROSS JOIN keeps
+            // SQLite from starting at the other end.
+            "SELECT d.cursor, s.id, s.spec, s.secret, s.fail_count, e.body
              FROM subscriptions s
-             JOIN deliveries d ON d.subscription_id = s.id AND d.state = 'pending'
-             JOIN events e ON e.id = d.event_row
+             CROSS JOIN deliveries d ON d.cursor = (
+               SELECT cursor FROM deliveries WHERE subscription_id = s.id AND state = 'pending'
+               ORDER BY cursor LIMIT 1)
+             CROSS JOIN events e ON e.id = d.event_row
              WHERE s.deleted_at IS NULL AND s.next_attempt_at <= ?1
-             GROUP BY s.id ORDER BY 1 LIMIT ?2",
+             ORDER BY d.cursor LIMIT ?2",
         )?;
         let rows = query.query_map(params![now as i64, limit], |r| {
             Ok((
@@ -768,16 +806,18 @@ struct Range {
     first: u32,
     last: u32,
     first_hash: String,
+    last_hash: String,
 }
 
 fn ranges(db: &Connection) -> Result<Vec<Range>> {
     let mut query =
-        db.prepare_cached("SELECT first, last, first_hash FROM covered ORDER BY first")?;
+        db.prepare_cached("SELECT first, last, first_hash, last_hash FROM covered ORDER BY first")?;
     let rows = query.query_map([], |r| {
         Ok(Range {
             first: r.get(0)?,
             last: r.get(1)?,
             first_hash: r.get(2)?,
+            last_hash: r.get(3)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -811,6 +851,10 @@ fn holes(db: &Connection, rules: &Rules) -> Result<Vec<Hole>> {
             first,
             last,
             anchor_hash: above.first_hash.clone(),
+            below_hash: ranges
+                .iter()
+                .find(|r| r.last + 1 == first)
+                .map(|r| r.last_hash.clone()),
         })
     });
     Ok(holes.collect())

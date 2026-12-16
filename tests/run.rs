@@ -48,6 +48,7 @@ fn light_node(tip: &Arc<AtomicU32>) -> Server {
     Server::answering(move |_, request| {
         let call: Value = serde_json::from_str(&request.body).unwrap();
         let result = match call["method"].as_str().unwrap() {
+            "server_info" => json!({"status":"success","info":{"network":"mainnet"}}),
             "ledger" => json!({"status":"success","ledger_index":tip.load(SeqCst)}),
             "tx_set" => {
                 let seq = call["params"][0]["ledger_index"].as_u64().unwrap() as u32;
@@ -382,6 +383,27 @@ fn data_is_private() {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     };
     assert_eq!((mode("d"), mode("d/api-token")), (0o700, 0o600));
+}
+
+#[test]
+fn refuses_a_data_folder_others_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let engine = Engine::new("http://127.0.0.1:1");
+    let dir = engine.dir.path().join("d");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+    let out = engine.cli(&["run"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("chmod 700"), "{err}");
+    assert!(!dir.join("events.sqlite").exists());
+}
+
+#[test]
+fn the_backfill_rate_cannot_be_zero() {
+    let err = load("backfill_rate = 0").unwrap_err();
+    assert!(err.contains("backfill_rate"), "{err}");
+    assert_eq!(load("backfill_rate = 5").unwrap().backfill_rate, 5);
 }
 
 #[test]

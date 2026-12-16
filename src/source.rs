@@ -35,6 +35,8 @@ pub struct HttpSource {
     /// Interrupts pauses.
     stop: Stop,
     first_pause: Duration,
+    /// Least time between the starts of two requests.
+    interval: Duration,
     throttle: Mutex<Throttle>,
 }
 
@@ -42,6 +44,8 @@ pub struct HttpSource {
 struct Throttle {
     /// No request starts before this.
     until: Instant,
+    /// No request starts before this either, to keep to the rate.
+    slot: Instant,
     /// Length of the next pause.
     next: Duration,
 }
@@ -57,11 +61,13 @@ enum Failure {
 }
 
 impl HttpSource {
-    pub fn new(url: impl Into<String>, stop: Stop) -> Self {
-        Self::with_pause(url, FIRST_PAUSE, stop)
+    /// Sends at most `rate` requests a second, so as not to be told to slow down in the first
+    /// place.
+    pub fn new(url: impl Into<String>, rate: u32, stop: Stop) -> Self {
+        Self::with_pause(url, rate, FIRST_PAUSE, stop)
     }
 
-    fn with_pause(url: impl Into<String>, first_pause: Duration, stop: Stop) -> Self {
+    fn with_pause(url: impl Into<String>, rate: u32, first_pause: Duration, stop: Stop) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
@@ -71,8 +77,10 @@ impl HttpSource {
             agent,
             stop,
             first_pause,
+            interval: Duration::from_secs(1) / rate.max(1),
             throttle: Mutex::new(Throttle {
                 until: Instant::now(),
+                slot: Instant::now(),
                 next: first_pause,
             }),
         }
@@ -85,10 +93,15 @@ impl HttpSource {
     /// Waits until requests are allowed. `false` if stop was requested.
     fn wait_turn(&self) -> bool {
         loop {
-            let left = self
-                .throttle()
-                .until
-                .saturating_duration_since(Instant::now());
+            let left = {
+                let mut t = self.throttle();
+                let now = Instant::now();
+                let left = t.until.max(t.slot).saturating_duration_since(now);
+                if left.is_zero() {
+                    t.slot = now + self.interval;
+                }
+                left
+            };
             if left.is_zero() {
                 return !self.stop.is_set();
             }
@@ -272,7 +285,7 @@ mod tests {
     }
 
     fn client(url: &str, stop: Stop) -> HttpSource {
-        HttpSource::with_pause(url, Duration::from_millis(200), stop)
+        HttpSource::with_pause(url, 1000, Duration::from_millis(200), stop)
     }
 
     #[test]
@@ -319,6 +332,23 @@ mod tests {
     }
 
     #[test]
+    fn all_workers_together_keep_to_the_rate() {
+        let (url, times) = server(|_| (200, OK));
+        let s = HttpSource::new(url, 20, Stop::new());
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let s = &s;
+                scope.spawn(move || (0..3).for_each(|_| drop(s.ledger(i, false).unwrap())));
+            }
+        });
+        let times = times.lock().unwrap();
+        assert_eq!(times.len(), 12);
+        // 12 requests at 20 a second.
+        let took = times[11] - times[0];
+        assert!(took >= Duration::from_millis(530), "{took:?}");
+    }
+
+    #[test]
     fn missing_history_is_final() {
         let (url, times) = server(|_| {
             (
@@ -343,7 +373,7 @@ mod tests {
     fn stop_interrupts_a_pause() {
         let (url, _) = server(|_| (200, SLOW_DOWN));
         let stop = Stop::new();
-        let s = HttpSource::with_pause(url, Duration::from_secs(30), stop.clone());
+        let s = HttpSource::with_pause(url, 1000, Duration::from_secs(30), stop.clone());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             stop.request();

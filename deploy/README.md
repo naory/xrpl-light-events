@@ -5,6 +5,7 @@ Two programs, each with its own systemd unit: `challenger-light`, the light node
 `deploy/systemd/challenger-light.service` there. Both engines can share the node.
 
 ```sh
+sudo useradd --system --home-dir /var/lib/xrpl-light-events --shell /usr/sbin/nologin xrpl  # if it does not exist
 cargo build --release
 sudo install -m 755 target/release/xrpl-light-events /usr/local/bin/
 sudo install -m 644 events.example.toml /etc/xrpl-light-events.toml

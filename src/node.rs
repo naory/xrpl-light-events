@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use crate::ledger::{LedgerRecord, TxRecord};
+use crate::source::describe;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -32,6 +33,8 @@ impl std::fmt::Display for NodeError {
 pub trait Node {
     /// Sequence of the latest quorum-validated ledger.
     fn validated_tip(&mut self) -> Result<u32, NodeError>;
+    /// Name of the network the node is on, such as `mainnet`.
+    fn network(&mut self) -> Result<String, NodeError>;
     /// The proven transaction set of ledger `seq`.
     fn tx_set(&mut self, seq: u32) -> Result<LedgerRecord, NodeError>;
 }
@@ -61,13 +64,19 @@ impl HttpNode {
             .agent
             .post(&self.url)
             .send_json(json!({ "method": method, "params": [params] }))
-            .map_err(|e| NodeError::Transport(e.to_string()))?
+            .map_err(|e| {
+                // Without the URL, which can hold credentials.
+                NodeError::Transport(match e {
+                    ureq::Error::Status(code, _) => format!("HTTP {code}"),
+                    ureq::Error::Transport(t) => describe(&t),
+                })
+            })?
             .into_json()
             .map_err(|e| NodeError::Transport(e.to_string()))?;
         let result = reply
             .get("result")
             .cloned()
-            .ok_or_else(|| NodeError::Transport(format!("reply has no result: {reply}")))?;
+            .ok_or_else(|| NodeError::Transport("reply has no result".into()))?;
         check_status(result)
     }
 }
@@ -99,10 +108,21 @@ impl Node for HttpNode {
             .ok_or_else(|| NodeError::Transport(format!("ledger reply has no ledger_index: {r}")))
     }
 
+    fn network(&mut self) -> Result<String, NodeError> {
+        parse_network(&self.call("server_info", json!({}))?)
+    }
+
     fn tx_set(&mut self, seq: u32) -> Result<LedgerRecord, NodeError> {
         let r = self.call("tx_set", json!({ "ledger_index": seq }))?;
         parse_tx_set(seq, r)
     }
+}
+
+fn parse_network(result: &Value) -> Result<String, NodeError> {
+    result["info"]["network"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| NodeError::BadReply("server_info does not name the network".into()))
 }
 
 #[derive(Deserialize)]
@@ -231,5 +251,24 @@ mod tests {
                 message: "nope".into()
             }
         );
+    }
+
+    #[test]
+    fn errors_do_not_contain_the_url() {
+        // A remote node's address can hold credentials.
+        for url in [
+            "http://127.0.0.1:1/secret",
+            "http://user:secret@127.0.0.1:1/",
+        ] {
+            let err = HttpNode::new(url).validated_tip().unwrap_err().to_string();
+            assert!(!err.contains("secret"), "{err}");
+        }
+    }
+
+    #[test]
+    fn reads_the_network() {
+        let v = json!({"status":"success","info":{"network":"testnet"}});
+        assert_eq!(parse_network(&v).unwrap(), "testnet");
+        assert!(parse_network(&json!({"status":"success","info":{}})).is_err());
     }
 }

@@ -80,6 +80,8 @@ pub struct Follower<N, S, C> {
     /// When a ledger was last covered, or nobody was waiting for one. Unix seconds.
     last_progress: u64,
     stalled: bool,
+    /// The node was not away since its network was last checked.
+    network_checked: bool,
 }
 
 impl<N: Node, S: FnMut(Duration) -> bool, C: Fn() -> u64> Follower<N, S, C> {
@@ -98,6 +100,7 @@ impl<N: Node, S: FnMut(Duration) -> bool, C: Fn() -> u64> Follower<N, S, C> {
             sleep,
             now,
             tip: 0,
+            network_checked: false,
         })
     }
 
@@ -151,7 +154,11 @@ impl<N: Node, S: FnMut(Duration) -> bool, C: Fn() -> u64> Follower<N, S, C> {
     }
 
     fn poll_tip(&mut self) -> Result<()> {
-        match self.node.validated_tip() {
+        let tip = match self.check_network()? {
+            Ok(()) => self.node.validated_tip(),
+            Err(e) => Err(e),
+        };
+        match tip {
             Ok(tip) => {
                 let covered = self.next.saturating_sub(1);
                 if tip.saturating_add(WRONG_NETWORK_LAG) < covered {
@@ -167,9 +174,25 @@ impl<N: Node, S: FnMut(Duration) -> bool, C: Fn() -> u64> Follower<N, S, C> {
             Err(NodeError::Rpc { code, message }) if code == "lgrNotFound" => {
                 debug!("waiting for the node: {code}: {message}")
             }
-            Err(e) => warn!("waiting for the node: {e}"),
+            Err(e) => {
+                self.network_checked = false;
+                warn!("waiting for the node: {e}")
+            }
         }
         Ok(())
+    }
+
+    /// Makes sure the node is on the network the database is for, again after each time it was
+    /// away. The outer error is a mismatch, the inner one a node that did not answer.
+    fn check_network(&mut self) -> Result<Result<(), NodeError>> {
+        if !self.network_checked {
+            match self.node.network() {
+                Ok(name) => self.store.check_network(&name)?,
+                Err(e) => return Ok(Err(e)),
+            }
+            self.network_checked = true;
+        }
+        Ok(Ok(()))
     }
 
     /// Gets ledger `seq`, retrying as the policy allows. Never gives up while the node is down:
@@ -180,7 +203,11 @@ impl<N: Node, S: FnMut(Duration) -> bool, C: Fn() -> u64> Follower<N, S, C> {
         let mut rpc_errors = 0;
         let mut delay = self.policy.backoff;
         loop {
-            let err = match self.node.tx_set(seq) {
+            let reply = match self.check_network()? {
+                Ok(()) => self.node.tx_set(seq),
+                Err(e) => Err(e),
+            };
+            let err = match reply {
                 Ok(ledger) => return Ok(Fetched::Ledger(ledger)),
                 Err(e) => e,
             };
@@ -194,7 +221,10 @@ impl<N: Node, S: FnMut(Duration) -> bool, C: Fn() -> u64> Follower<N, S, C> {
                     rpc_errors += 1;
                     rpc_errors >= self.policy.rpc_attempts
                 }
-                NodeError::Transport(_) => false,
+                NodeError::Transport(_) => {
+                    self.network_checked = false;
+                    false
+                }
                 NodeError::BadReply(_) => bail!("ledger {seq}: {err}"),
             };
             if give_up {
@@ -278,6 +308,7 @@ mod tests {
         /// Scripted failures per ledger. A ledger with none left is returned.
         errors: HashMap<u32, VecDeque<NodeError>>,
         calls: Vec<u32>,
+        network: Option<&'static str>,
     }
 
     fn rpc(code: &str) -> NodeError {
@@ -308,6 +339,10 @@ mod tests {
                 1 => self.tips[0].clone(),
                 _ => self.tips.pop_front().unwrap(),
             }
+        }
+
+        fn network(&mut self) -> Result<String, NodeError> {
+            Ok(self.network.unwrap_or("mainnet").into())
         }
 
         fn tx_set(&mut self, seq: u32) -> Result<LedgerRecord, NodeError> {
@@ -524,7 +559,8 @@ mod tests {
             [Hole {
                 first: 101,
                 last: 4999,
-                anchor_hash: ledger(5000).hash
+                anchor_hash: ledger(5000).hash,
+                below_hash: Some(ledger(100).hash),
             }]
         );
     }
@@ -547,6 +583,34 @@ mod tests {
         // A subscription made now would start at the wrong place.
         assert_ne!(w.store.tip(), Some(100));
         assert_eq!(w.newest(), Some(5000));
+    }
+
+    #[test]
+    fn refuses_another_network_even_if_it_is_ahead() {
+        // Tried on testnet first, then pointed at mainnet with the same database.
+        let (w, _) = World::covered(100);
+        let testnet = FakeNode {
+            network: Some("testnet"),
+            ..at(101)
+        };
+        assert_eq!(w.follower(testnet).step().unwrap(), Step::Ledger(101));
+        let mut f = w.follower(at(109_000_000));
+        let err = f.step().unwrap_err().to_string();
+        assert!(err.contains("mainnet") && err.contains("testnet"), "{err}");
+        assert_eq!((w.store.tip(), w.newest()), (Some(101), Some(101)));
+        assert!(f.node.calls.is_empty());
+    }
+
+    #[test]
+    fn notices_a_node_restarted_on_another_network() {
+        let (w, _) = World::covered(100);
+        let mut f = w.follower(at(101));
+        assert_eq!(f.step().unwrap(), Step::Ledger(101));
+        f.node.tips = [Err(refused()), Ok(5000)].into();
+        f.node.network = Some("testnet");
+        assert_eq!(f.step().unwrap(), Step::Idle);
+        assert!(f.step().is_err());
+        assert_eq!(w.newest(), Some(101));
     }
 
     #[test]

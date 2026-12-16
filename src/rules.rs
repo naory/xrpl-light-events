@@ -6,7 +6,7 @@ use bigdecimal::{BigDecimal, Zero};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::amount::{is_address, parse_asset, parse_decimal, Asset};
+use crate::amount::{is_address, parse_asset, parse_decimal, Amount, Asset};
 use crate::event::{BalanceAsset, Details, Event, Kind};
 
 /// Most accounts one subscription may watch.
@@ -119,16 +119,22 @@ impl Rule {
         match &event.details {
             Details::Payment {
                 amount,
+                counterparty,
                 destination_tag,
                 ..
             } => {
+                let recipient = match event.kind {
+                    Kind::PaymentSent => counterparty,
+                    _ => account,
+                };
                 let tag_ok =
                     self.destination_tag.is_none() || self.destination_tag == *destination_tag;
-                tag_ok
-                    && amount.as_ref().is_none_or(|a| {
-                        self.asset.as_ref().is_none_or(|want| *want == a.asset)
-                            && self.is_enough(&a.value)
-                    })
+                let amount_ok = |a: &Amount| {
+                    let wanted = self.asset.as_ref();
+                    wanted.is_none_or(|w| paid_in(w, &a.asset, recipient))
+                        && self.is_enough(&a.value)
+                };
+                tag_ok && amount.as_ref().is_none_or(amount_ok)
             }
             Details::Balance { asset, change, .. } => {
                 self.asset
@@ -144,6 +150,19 @@ impl Rule {
         self.min_amount
             .as_ref()
             .is_none_or(|min| value.abs() >= *min)
+    }
+}
+
+/// A payment that still names the recipient as issuer could be in anyone's tokens, so only the
+/// currency counts.
+fn paid_in(want: &Asset, have: &Asset, recipient: &str) -> bool {
+    match (want, have) {
+        (Asset::Token { currency: w, .. }, Asset::Token { currency, issuer })
+            if issuer == recipient =>
+        {
+            w == currency
+        }
+        _ => want == have,
     }
 }
 

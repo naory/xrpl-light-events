@@ -339,3 +339,25 @@ fn security_changes_say_what_was_set() {
     );
     assert_eq!(d, json!({"change":"master_key_disabled"}));
 }
+
+#[test]
+fn mpt_released_from_escrow_is_a_balance_change() {
+    let holder = "rHu6YTJhAaxfHYAMtdp265PeQpXKohTcUp";
+    let id = "0627B6859931344A3871ED63805BBF07DECBF03F9C2698BD";
+    let change = |previous: Value| {
+        let events = synthetic(
+            "EscrowCancel",
+            "tesSUCCESS",
+            json!({}),
+            json!([{"ModifiedNode":{"LedgerEntryType":"MPToken",
+                "FinalFields":{"Account":holder,"MPTokenIssuanceID":id,"MPTAmount":"100"},
+                "PreviousFields":previous}}]),
+        );
+        balances(&events, holder, &json!({"mpt_issuance_id":id}))
+    };
+    let hits = change(json!({"LockedAmount":"100"}));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["final"], "100");
+    assert!(hits[0]["change"].is_null());
+    assert!(change(json!({"Flags":0})).is_empty());
+}

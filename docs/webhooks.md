@@ -64,6 +64,9 @@ happened, use `ledger_index`, then `tx_index`.
 
 - Use `details.amount`. It is what was delivered.
 - Check the asset, including the issuer. Anyone can issue a token called `USD`.
+- If `issuer` is your own address and you are not an issuer, the payment mixed tokens of several
+  issuers you trust. An `asset` filter lets it through on the currency alone. Subscribe to
+  `balance.changed` as well to see each part.
 - `amount` can be `null`, if the ledger does not say what was delivered. Such events pass every amount
   and asset filter, so handle them by hand.
 

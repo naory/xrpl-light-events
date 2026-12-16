@@ -211,3 +211,23 @@ fn unknown_payment_amount_always_matches() {
     );
     assert_eq!(matches(&r, &events).len(), 1);
 }
+
+#[test]
+fn a_payment_whose_issuer_is_unresolved_matches_by_currency() {
+    // Paid in "any issuer the recipient trusts", with nothing that says which.
+    let rlusd = "524C555344000000000000000000000000000000";
+    let events = synthetic(
+        "Payment",
+        json!({"Account":MPT_HOLDER,"Destination":VICTIM,
+            "Amount":{"currency":rlusd,"issuer":VICTIM,"value":"50"}}),
+        json!([]),
+    );
+    let pay = |account: &str, kind: &str, currency: &str| {
+        let r = rule(json!({"accounts":[account],"kinds":[kind],
+            "asset":{"currency":currency,"issuer":RLUSD_ISSUER}}));
+        matches(&r, &events).len()
+    };
+    assert_eq!(pay(VICTIM, "payment.received", "RLUSD"), 1);
+    assert_eq!(pay(MPT_HOLDER, "payment.sent", "RLUSD"), 1);
+    assert_eq!(pay(VICTIM, "payment.received", "USD"), 0);
+}

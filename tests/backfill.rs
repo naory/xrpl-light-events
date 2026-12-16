@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use xrpl_crypto::hash::{sha512_half_prefixed, HashPrefix};
+use xrpl_crypto::AccountId;
 use xrpl_light_events::apply::apply_ledgers;
 use xrpl_light_events::backfill::{pass, run_with, Limits, Pass};
 use xrpl_light_events::decode::decode;
@@ -14,7 +16,7 @@ use xrpl_light_events::source::{Source, STOPPED};
 use xrpl_light_events::stop::Stop;
 use xrpl_light_events::store::Store;
 use xrpl_light_events::verify::{check_ledger, SourceLedger};
-use xrpl_shamap::{compute_ledger_header_hash, LedgerHeader};
+use xrpl_shamap::{compute_ledger_header_hash, LedgerHeader, SHAMap, SHAMapKind};
 
 const HEADERS: &str = include_str!("fixtures/headers_108985559_108985560.json");
 const LEDGER: &str = include_str!("fixtures/ledger_108985559.json");
@@ -38,7 +40,9 @@ fn header(seq: u32) -> (String, String) {
     (field("ledger_data"), field("ledger_hash"))
 }
 
-fn blobs() -> Vec<(String, String)> {
+type Txs = Vec<(String, String)>;
+
+fn blobs() -> Txs {
     let txs = fixture().txs.into_iter();
     txs.map(|t| (t.tx_blob, t.meta_blob)).collect()
 }
@@ -57,9 +61,14 @@ fn real() -> Chain {
 
 /// Made-up ledgers that chain correctly. Only `busy` has transactions, those of the real ledger.
 fn chain(first: u32, last: u32, busy: u32) -> Chain {
+    chain_with(first, last, busy, None)
+}
+
+/// [`chain`], with other transactions, and the root that belongs to them.
+fn chain_with(first: u32, last: u32, busy: u32, other: Option<(Txs, [u8; 32])>) -> Chain {
     let bytes = hex::decode(header(HOLE).0).unwrap();
     let mut h = LedgerHeader::decode_raw(&bytes, false).unwrap();
-    let root = h.tx_hash;
+    let (txs, root) = other.unwrap_or((blobs(), h.tx_hash));
     let mut out = Chain::new();
     for seq in first..=last {
         h.ledger_seq = seq;
@@ -67,7 +76,7 @@ fn chain(first: u32, last: u32, busy: u32) -> Chain {
         let hash = compute_ledger_header_hash(&h);
         let ledger = SourceLedger {
             ledger_data: hex::encode_upper(h.encode_raw(false)),
-            txs: if seq == busy { blobs() } else { vec![] },
+            txs: if seq == busy { txs.clone() } else { vec![] },
         };
         out.insert(seq, (ledger, hex::encode_upper(hash)));
         h.parent_hash = hash;
@@ -129,11 +138,16 @@ struct FakeNode {
     ledgers: HashMap<u32, LedgerRecord>,
     error: Option<NodeError>,
     calls: Vec<u32>,
+    network: Option<&'static str>,
 }
 
 impl Node for FakeNode {
     fn validated_tip(&mut self) -> Result<u32, NodeError> {
         unreachable!("backfill does not need the tip")
+    }
+
+    fn network(&mut self) -> Result<String, NodeError> {
+        Ok(self.network.unwrap_or("mainnet").into())
     }
 
     fn tx_set(&mut self, seq: u32) -> Result<LedgerRecord, NodeError> {
@@ -427,4 +441,77 @@ fn a_stopped_source_is_not_a_failure() {
     let mut node = FakeNode::default();
     let p = pass(&w.store, &mut node, Some(&Stopped), &LIMITS, &Stop::new()).unwrap();
     assert!(p.failed.is_empty());
+}
+
+/// The real transactions, with a field this version does not know in the metadata of `unknown`.
+fn amended(unknown: usize) -> (Txs, [u8; 32]) {
+    let mut txs = blobs();
+    // UInt32 field 250, right after TransactionIndex, where its sort order puts it.
+    txs[unknown].1.insert_str(12, "20FA00000001");
+    let mut map = SHAMap::new(SHAMapKind::TransactionWithMeta);
+    for (tx, meta) in &txs {
+        let (tx, meta) = (hex::decode(tx).unwrap(), hex::decode(meta).unwrap());
+        let id = sha512_half_prefixed(HashPrefix::TransactionId, &[&tx]);
+        let mut leaf = Vec::new();
+        xrpl_codec::write_vl(&tx, &mut leaf).unwrap();
+        xrpl_codec::write_vl(&meta, &mut leaf).unwrap();
+        map.insert(id, leaf).unwrap();
+    }
+    (txs, map.root_hash())
+}
+
+#[test]
+fn an_amendment_does_not_block_backfill() {
+    let sender = |i: usize| decode(&fixture().txs[i]).unwrap().account.unwrap();
+    // Break a transaction that the watched account, the sender of the first, has no part in.
+    let unrelated = (1..fixture().txs.len())
+        .find(|&i| {
+            let tx = &fixture().txs[i];
+            let id = hex::encode_upper(AccountId::from_base58(&sender(0)).unwrap());
+            !tx.tx_blob.contains(&id) && !tx.meta_blob.contains(&id)
+        })
+        .unwrap();
+    for (broken, complete) in [(unrelated, true), (0, false)] {
+        let chain = chain_with(100, 110, 105, Some(amended(broken)));
+        let w = world(&["account.tx"], 100, &chain, 110);
+        let p = w.pass(&mut FakeNode::default(), Some(&source(chain)));
+        assert!(p.failed.is_empty(), "{:?}", p.failed);
+        assert!(w.store.holes().unwrap().is_empty());
+        assert_eq!(w.complete(), complete);
+        assert_eq!(!w.events().is_empty(), complete);
+    }
+}
+
+#[test]
+fn a_fill_must_also_join_the_range_below() {
+    let chain = chain(100, 120, 0);
+    let w = world(&["account.tx"], 100, &chain, 120);
+    // Covered earlier, but not part of this chain.
+    let stranger = LedgerRecord {
+        hash: "CD".repeat(32),
+        ..record(&chain, 110)
+    };
+    apply_ledgers(&w.store, &[stranger], true).unwrap();
+    let p = w.pass(&mut FakeNode::default(), Some(&source(chain)));
+    let bad: Vec<_> = p
+        .failed
+        .iter()
+        .filter(|(_, e)| e.contains("below"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{:?}", p.failed);
+    assert_eq!(bad[0].0 .0, 111);
+}
+
+#[test]
+fn a_node_on_another_network_fills_nothing() {
+    let chain = chain(100, 110, 0);
+    let w = world(&["account.tx"], 100, &chain, 110);
+    w.store.check_network("testnet").unwrap();
+    let mut node = FakeNode {
+        ledgers: (100..110).map(|s| (s, record(&chain, s))).collect(),
+        ..Default::default()
+    };
+    let err = pass(&w.store, &mut node, None, &LIMITS, &Stop::new()).unwrap_err();
+    assert!(err.to_string().contains("testnet"), "{err}");
+    assert!(node.calls.is_empty());
 }

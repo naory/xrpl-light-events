@@ -83,6 +83,10 @@ pub fn pass(
     stop: &Stop,
 ) -> Result<Pass> {
     let mut pass = Pass::default();
+    // Ledger numbers mean nothing on another network. A node that does not answer fills nothing.
+    if let Ok(name) = node.network() {
+        store.check_network(&name)?;
+    }
     let mut given_up = HashSet::new();
     while !stop.is_set() {
         let holes = store.holes()?;
@@ -205,6 +209,14 @@ fn from_source(
             ledgers.push(ledger);
             expected = parent;
         }
+        if let Some(below) = hole.below_hash.as_ref().filter(|_| lowest == hole.first) {
+            if parse_hash(below)? != expected {
+                ledgers.pop();
+                return Err(format!(
+                    "ledger {lowest} does not follow the covered ledger below it"
+                ));
+            }
+        }
         Ok(())
     };
     let ended = match check() {
@@ -252,8 +264,15 @@ fn fetch(
 }
 
 /// Fills holes until stopped: at once when one appears, and again later if filling failed.
-pub fn run(rpc: &str, source_url: Option<&str>, store: &Store, stop: &Stop) -> Result<()> {
-    let source = source_url.map(|url| HttpSource::new(url, stop.clone()));
+/// `rate` is the most requests a second to send to the source.
+pub fn run(
+    rpc: &str,
+    source_url: Option<&str>,
+    rate: u32,
+    store: &Store,
+    stop: &Stop,
+) -> Result<()> {
+    let source = source_url.map(|url| HttpSource::new(url, rate, stop.clone()));
     let source = source.as_ref().map(|s| s as &dyn Source);
     run_with(
         store,

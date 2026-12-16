@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::net::TcpListener;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use log::{info, warn};
 
 use crate::apply::retry_undecoded;
@@ -34,6 +34,12 @@ pub fn run(config: Config, stop: Stop) -> Result<()> {
         .mode(0o700)
         .create(dir)
         .with_context(|| format!("creating {}", dir.display()))?;
+    let mode = fs::metadata(dir)?.permissions().mode();
+    ensure!(
+        mode & 0o077 == 0,
+        "other users can read {}, which will hold secrets; run chmod 700 on it",
+        dir.display()
+    );
     let lock = File::create(dir.join("lock"))?;
     match lock.try_lock() {
         Ok(()) => {}
@@ -74,10 +80,11 @@ pub fn run(config: Config, stop: Stop) -> Result<()> {
     };
     let (rpc, stall_secs) = (config.rpc.clone(), config.stall_secs);
     let (rpc2, source) = (config.rpc.clone(), config.backfill_source.clone());
+    let rate = config.backfill_rate;
     let (s1, s2, s3) = (store.clone(), store.clone(), store);
     let bodies: [Stage; 4] = [
         Box::new(move |stop| follow::run(&rpc, &s1, stall_secs, stop)),
-        Box::new(move |stop| backfill::run(&rpc2, source.as_deref(), &s2, stop)),
+        Box::new(move |stop| backfill::run(&rpc2, source.as_deref(), rate, &s2, stop)),
         Box::new(move |stop| deliver::run(&s3, stop)),
         Box::new(move |stop| serve(listener.try_clone()?, api.clone(), stop)),
     ];

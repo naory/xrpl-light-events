@@ -1,6 +1,7 @@
 [Unit]
 Description=xrpl-light-events (account events from the local light node)
-Requires=challenger-light.service
+# Not Requires=: this must keep running, and say so, when the light node is down.
+Wants=challenger-light.service
 After=challenger-light.service
 
 [Service]

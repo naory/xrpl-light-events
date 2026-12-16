@@ -1,3 +1,5 @@
+-- The network all of this came from. One row, set at first contact.
+CREATE TABLE network (name TEXT NOT NULL);
 -- One row per unbroken stretch. Missed ledgers are the holes between rows.
 CREATE TABLE covered (
   first INTEGER PRIMARY KEY, last INTEGER NOT NULL CHECK (last >= first),

@@ -114,12 +114,22 @@ pub fn normalize_currency(code: &str) -> Result<String, String> {
     }
     match code.len() {
         3 => Ok(code.to_owned()),
+        40 if is_raw_letters(code) => {
+            let letters = hex::decode(&code[24..30]).map_err(|e| e.to_string())?;
+            normalize_currency(&String::from_utf8_lossy(&letters))
+        }
         40 if code.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(code.to_ascii_uppercase()),
         4..=20 => Ok(format!("{:0<40}", hex::encode_upper(code))),
         _ => Err(format!(
             "currency {code:?} must be 3 to 20 characters, or 40 hex characters"
         )),
     }
+}
+
+/// Whether this is the raw form of a three-letter code: the letters, with zeros around them.
+fn is_raw_letters(code: &str) -> bool {
+    let zeros = |s: &str| s.bytes().all(|b| b == b'0');
+    zeros(&code[..24]) && zeros(&code[30..])
 }
 
 /// Parses a decimal, with or without an exponent.
@@ -151,6 +161,9 @@ mod tests {
         assert_eq!(normalize_currency("RLUSD").unwrap(), RLUSD);
         assert_eq!(normalize_currency(&RLUSD.to_lowercase()).unwrap(), RLUSD);
         assert_eq!(normalize_currency("USD").unwrap(), "USD");
+        // The raw form of a three-letter code, which the ledger always shows as letters.
+        let raw = "0000000000000000000000005553440000000000";
+        assert_eq!(normalize_currency(raw).unwrap(), "USD");
         for bad in ["", "AB", "XRP", "THIS-CODE-IS-TOO-LONG", "EU€", "US D€"] {
             assert!(normalize_currency(bad).is_err(), "{bad}");
         }

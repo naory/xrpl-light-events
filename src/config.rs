@@ -20,6 +20,8 @@ pub struct Config {
     pub stall_secs: u64,
     /// Full-history server for ledgers the light node missed.
     pub backfill_source: Option<String>,
+    /// Most requests a second to `backfill_source`. Public servers limit how much they answer.
+    pub backfill_rate: u32,
     /// Allows `listen` to be reachable from other machines.
     pub allow_remote: bool,
 }
@@ -32,6 +34,7 @@ impl Default for Config {
             data_dir: "data".into(),
             stall_secs: 60,
             backfill_source: None,
+            backfill_rate: 1,
             allow_remote: false,
         }
     }
@@ -54,6 +57,7 @@ impl Config {
              set allow_remote = true if that is intended",
             config.listen
         );
+        ensure!(config.backfill_rate > 0, "backfill_rate must be at least 1");
         if let Some(dir) = path.parent() {
             config.data_dir = dir.join(&config.data_dir);
         }

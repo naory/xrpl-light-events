@@ -114,7 +114,12 @@ pub fn check_ledger(
     Ok((record, header.parent_hash))
 }
 
+/// Reads `TransactionIndex`, which sorts first in all metadata so far. Not decoding the rest keeps
+/// a field from a new amendment, which this version cannot read, from blocking the whole ledger.
 fn transaction_index(meta: &[u8]) -> Result<u32, String> {
+    if let [0x20, 0x1C, a, b, c, d, ..] = *meta {
+        return Ok(u32::from_be_bytes([a, b, c, d]));
+    }
     let obj = xrpl_codec::deserialize(meta).map_err(|e| format!("meta: {e}"))?;
     match obj.get(&sf::TRANSACTION_INDEX) {
         Some(STValue::UInt32(i)) => Ok(*i),

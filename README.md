@@ -45,7 +45,7 @@ Add `--webhook https://…` to have events POSTed to you instead; see [docs/webh
 | `payment.received`, `payment.sent` | A payment, cashed check or account deletion moved value between two accounts |
 | `balance.changed` | An XRP, token or MPT balance changed for any reason |
 | `trustline.changed` | A trust line was created, deleted, or had a limit or flag changed |
-| `security.changed` | The account changed who controls it: regular key, signer list, master key, delegate, deposit authorization, deletion |
+| `security.changed` | The account changed who controls it: regular key, signer list, master key, delegate, or who may deposit to it (`DepositPreauth`); or it was deleted |
 | `system.stalled`, `system.recovered` | No ledger arrived for a minute, and when they arrive again |
 | `system.gap`, `system.caught_up` | Ledgers were missed, and when the last of them has been filled |
 
@@ -99,7 +99,9 @@ A subscription starts with the ledger after it was made. It does not look into t
 After a restart, live events come first. Whatever was missed is filled in right away, newest first,
 and those events are marked `late`. Recent ledgers come from the light node, older ones from
 `backfill_source`. That server is not trusted: each ledger must chain by hash to one your light node
-verified. It sees that you ask for whole ledgers, not which accounts you care about.
+verified. It sees that you ask for whole ledgers, not which accounts you care about. Requests are limited to
+`backfill_rate` a second, so a long outage takes a while: at the default of 1, about a quarter of the
+time you were away. Public servers cut off clients that ask for more than they allow.
 
 ## What it costs
 
@@ -123,7 +125,7 @@ from `data/api-token`.
 | `GET …/{id}/stream` | Server-sent events; resumes from `Last-Event-ID` |
 | `GET …/{id}/coverage?from=&to=` | What was seen |
 | `POST …/{id}/redeliver` | Send refused webhooks again: `{}` for all, `{"cursor": n}` for one |
-| `GET /healthz` | 200 if the newest ledger closed less than 2 minutes ago, otherwise 503 |
+| `GET /healthz` | 200 if the newest ledger closed less than 2 minutes ago, or if there are no subscriptions and the node answers. Otherwise 503 |
 
 ```json
 {"name": "shop", "accounts": ["r…"], "kinds": ["payment.received"],
@@ -133,6 +135,8 @@ from `data/api-token`.
 
 `asset` is `"XRP"`, a currency with its issuer, or `{"mpt_issuance_id": "…"}`. For XRP, `min_amount`
 is in drops.
+
+One database belongs to one network. To switch between testnet and mainnet, use another `data_dir`.
 
 ## More
 

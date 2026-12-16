@@ -303,3 +303,33 @@ fn run_delivers_what_arrives_and_stops() {
     });
     assert!(server.requests().len() >= 3);
 }
+
+#[test]
+fn a_slow_endpoint_that_works_does_not_set_the_pace() {
+    let db = Db::new();
+    let slow = Server::start(|_| Reply {
+        delay: Duration::from_millis(700),
+        ..200.into()
+    });
+    let quick = Server::start(|_| 200);
+    db.hook(&slow.url, 99);
+    let b = db.hook(&quick.url, 99).id;
+    db.fill(20);
+    let stop = Stop::new();
+    std::thread::scope(|s| {
+        s.spawn(|| run(&db.store, &stop).unwrap());
+        let t = Instant::now();
+        while db.store.get_subscription(&b).unwrap().pending > 0
+            && t.elapsed() < Duration::from_secs(20)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.request();
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    });
+    // Each still gets its events one at a time and in order.
+    let got = cursors(&quick);
+    assert_eq!(got.len(), 20);
+    assert!(got.windows(2).all(|w| w[0] < w[1]));
+    assert!(slow.requests().len() <= 6);
+}

@@ -3,8 +3,10 @@ mod common;
 use std::collections::HashSet;
 
 use common::{all_events, golden_events, none, one};
-use serde_json::json;
+use serde_json::{json, Value};
+use xrpl_light_events::decode::DecodedTx;
 use xrpl_light_events::event::{Event, Kind};
+use xrpl_light_events::extract::to_events;
 use xrpl_light_events::ledger::LedgerRecord;
 
 fn accounts(name: &str) -> Vec<String> {
@@ -125,4 +127,91 @@ fn event_ids_are_stable_and_unique() {
         assert_eq!(a, ids(&l));
         assert_eq!(a.len(), a.iter().collect::<HashSet<_>>().len());
     }
+}
+
+const SHOP: &str = "rwKAAFPooqhj4fQQdcb8hxorPWTFrj4sKp";
+const PAYER: &str = "rEvGGNnTJ5FS2iPNBk8VjiiAtJgYYV4s8s";
+
+/// The amount in the shop's `payment.received`, for a made-up payment.
+fn received(tx: Value, meta: Value) -> Value {
+    let (ledger, _) = common::golden("xrp_payment");
+    let mut tx_json = json!({"Account":PAYER,"Destination":SHOP});
+    tx_json
+        .as_object_mut()
+        .unwrap()
+        .extend(tx.as_object().unwrap().clone());
+    let decoded = DecodedTx {
+        tx_type: "Payment".into(),
+        result: "tesSUCCESS".into(),
+        account: None,
+        fee_drops: None,
+        tx_json,
+        meta_json: meta,
+    };
+    let events = to_events(&ledger, &ledger.txs[0], &decoded, false);
+    let mut hits = events.iter().filter(|e| e.kind == Kind::PaymentReceived);
+    let amount = hits.next().unwrap().to_json()["details"]["amount"].clone();
+    assert!(hits.next().is_none());
+    amount
+}
+
+/// A trust line between `low` and `high`, with the balance as the low side sees it.
+fn line(low: &str, high: &str, before: &str, after: &str) -> Value {
+    json!({"ModifiedNode":{"LedgerEntryType":"RippleState",
+        "FinalFields":{"Balance":{"currency":"USD","issuer":"rrrrrrrrrrrrrrrrrrrrBZbvji","value":after},
+            "LowLimit":{"currency":"USD","issuer":low,"value":"0"},
+            "HighLimit":{"currency":"USD","issuer":high,"value":"0"}},
+        "PreviousFields":{"Balance":{"currency":"USD","issuer":"rrrrrrrrrrrrrrrrrrrrBZbvji","value":before}}}})
+}
+
+const GATEWAY: &str = "rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De";
+const OTHER: &str = "rDW6enTTpKnLCiNoD9kDhUK3v28c3PYHAj";
+
+#[test]
+fn a_payment_in_any_issuers_token_names_the_real_issuer() {
+    // The payer may name the recipient as issuer, meaning any issuer the recipient trusts.
+    let tx = json!({"Amount":{"currency":"USD","issuer":SHOP,"value":"50"}});
+    for nodes in [
+        json!([
+            line(SHOP, GATEWAY, "5", "55"),
+            line(PAYER, GATEWAY, "90", "40")
+        ]),
+        json!([line(GATEWAY, SHOP, "-5", "-55")]),
+    ] {
+        let amount = received(tx.clone(), json!({"AffectedNodes":nodes}));
+        assert_eq!(
+            amount,
+            json!({"currency":"USD","issuer":GATEWAY,"value":"50"})
+        );
+    }
+}
+
+#[test]
+fn the_recipient_stays_the_issuer_of_its_own_or_of_mixed_tokens() {
+    let tx = json!({"Amount":{"currency":"USD","issuer":SHOP,"value":"50"}});
+    for nodes in [
+        // Its own tokens coming back: what it owes shrinks.
+        json!([line(SHOP, PAYER, "-60", "-10")]),
+        // Two issuers at once.
+        json!([line(SHOP, GATEWAY, "0", "20"), line(SHOP, OTHER, "0", "30")]),
+    ] {
+        let amount = received(tx.clone(), json!({"AffectedNodes":nodes}));
+        assert_eq!(amount["issuer"], SHOP);
+    }
+}
+
+#[test]
+fn an_mpt_partial_payment_without_delivered_amount_is_unknown() {
+    let amount = json!({"mpt_issuance_id":"0627B6859931344A3871ED63805BBF07DECBF03F9C2698BD","value":"1000000"});
+    let meta = json!({"AffectedNodes":[]});
+    let partial = 0x0002_0000;
+    let got = received(json!({"Amount":amount,"Flags":partial}), meta.clone());
+    assert!(got.is_null(), "{got}");
+    assert_eq!(
+        received(json!({"Amount":amount,"Flags":0}), meta.clone()),
+        amount
+    );
+    // For XRP and tokens, a missing DeliveredAmount means it was delivered in full.
+    let got = received(json!({"Amount":"5","Flags":partial}), meta);
+    assert_eq!(got["drops"], "5");
 }

@@ -106,7 +106,8 @@ fn trust_line(node: &Node) -> Option<Vec<Draft>> {
 
 /// `MPTAmount` is left out when it is zero. Metadata also leaves a field out of `PreviousFields`
 /// when it did not exist before, so going from zero to something looks like no change at all. That
-/// case is reported with an unknown previous balance.
+/// case is reported with an unknown previous balance, and so is a release from escrow, which changes
+/// `LockedAmount` as well.
 fn mpt(node: &Node) -> Option<Vec<Draft>> {
     let fields = node.fields()?;
     let amount = |f: &Value| text(f, "MPTAmount").and_then(parse_decimal);
@@ -116,7 +117,7 @@ fn mpt(node: &Node) -> Option<Vec<Draft>> {
     let previous = match (node.action, before.and_then(amount)) {
         ("CreatedNode", _) => Some(zero.clone()),
         (_, Some(p)) => Some(p),
-        ("ModifiedNode", None) if before.is_none_or(is_empty) && current != zero => None,
+        ("ModifiedNode", None) if before.is_none_or(may_hide_zero) && current != zero => None,
         _ => return None,
     };
     if previous.as_ref() == Some(&current) {
@@ -129,6 +130,9 @@ fn mpt(node: &Node) -> Option<Vec<Draft>> {
     Some(vec![change.draft(text(fields, "Account")?, asset, None)])
 }
 
-fn is_empty(v: &Value) -> bool {
-    v.as_object().is_none_or(|o| o.is_empty())
+/// Whether a balance of zero could be missing from these previous fields.
+fn may_hide_zero(previous: &Value) -> bool {
+    previous
+        .as_object()
+        .is_none_or(|o| o.is_empty() || o.contains_key("LockedAmount"))
 }
