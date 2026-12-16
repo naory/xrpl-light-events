@@ -19,3 +19,4 @@ CREATE TABLE deliveries (
   state TEXT NOT NULL CHECK (state IN ('stream','pending','delivered','dead')),
   last_error TEXT, UNIQUE (subscription_id, event_row));
 CREATE INDEX deliveries_pending ON deliveries(subscription_id, cursor) WHERE state = 'pending';
+CREATE INDEX deliveries_dead ON deliveries(subscription_id, cursor) WHERE state = 'dead';

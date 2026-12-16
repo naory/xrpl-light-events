@@ -109,6 +109,20 @@ pub struct Delivery {
     pub event: Value,
 }
 
+/// Numbers for `/healthz`. Nothing here names an account or a URL.
+#[derive(Debug, Clone)]
+pub struct Health {
+    pub newest_covered: Option<Newest>,
+    pub tip: Option<u32>,
+    /// When the light node last reported a tip. Unix seconds.
+    pub tip_seen_at: Option<u64>,
+    pub subscriptions: usize,
+    pub missing_ledgers: u64,
+    pub undecoded: u64,
+    pub pending: u64,
+    pub dead: u64,
+}
+
 /// The next webhook to send for one subscription.
 #[derive(Debug, Clone)]
 pub struct Due {
@@ -285,6 +299,7 @@ struct Inner {
     db: Connection,
     rules: Arc<Rules>,
     tip: Option<u32>,
+    tip_seen_at: Option<u64>,
 }
 
 impl Store {
@@ -311,6 +326,7 @@ impl Store {
             db,
             rules,
             tip: None,
+            tip_seen_at: None,
         };
         Ok(Store {
             inner: Arc::new(Mutex::new(inner)),
@@ -327,7 +343,9 @@ impl Store {
 
     /// The newest validated ledger the light node reported. Not kept across restarts.
     pub fn set_tip(&self, seq: u32) {
-        self.lock().tip = Some(seq);
+        let mut inner = self.lock();
+        inner.tip = Some(seq);
+        inner.tip_seen_at = Some(unix_now() as u64);
     }
 
     pub fn tip(&self) -> Option<u32> {
@@ -580,6 +598,28 @@ impl Store {
             })
         })
         .collect()
+    }
+
+    pub fn health(&self) -> Result<Health> {
+        let inner = self.lock();
+        let count = |sql: &str| -> Result<u64> { Ok(inner.db.query_row(sql, [], |r| r.get(0))?) };
+        let deliveries = |state: &str| {
+            count(&format!(
+                "SELECT count(*) FROM deliveries d JOIN subscriptions s ON s.id = d.subscription_id
+                 WHERE s.deleted_at IS NULL AND d.state = '{state}'"
+            ))
+        };
+        let holes = holes(&inner.db, &inner.rules)?;
+        Ok(Health {
+            newest_covered: newest_covered(&inner.db)?,
+            tip: inner.tip,
+            tip_seen_at: inner.tip_seen_at,
+            subscriptions: inner.rules.subs.len(),
+            missing_ledgers: holes.iter().map(|h| u64::from(h.last - h.first + 1)).sum(),
+            undecoded: count("SELECT count(*) FROM undecoded")?,
+            pending: deliveries("pending")?,
+            dead: deliveries("dead")?,
+        })
     }
 
     // ---- webhooks ----
@@ -980,7 +1020,7 @@ fn ensure_live(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn random_hex(bytes: usize) -> Result<String> {
+pub(crate) fn random_hex(bytes: usize) -> Result<String> {
     let mut buf = vec![0; bytes];
     getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
     Ok(hex::encode(buf))
